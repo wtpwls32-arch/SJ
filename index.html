@@ -75,6 +75,26 @@ input[type="text"] {
   padding: 0 12px;
   font-size: 15px;
 }
+.gps-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 800;
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gps-btn:disabled { opacity: 0.65; }
+.gps-status {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-strong);
+  display: none;
+}
 .quick-links { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .qbtn {
   min-height: 38px;
@@ -192,9 +212,11 @@ input[type="text"] {
     <div class="row">
       <input id="qRegion" type="text" placeholder="지역 직접 입력 (예: 연남동, 부산 해운대, 오사카)">
       <input id="qFood" type="text" placeholder="메뉴 (선택, 예: 라멘, 카페)">
+      <button id="gpsBtn" class="gps-btn" type="button">📍 현재 위치</button>
     </div>
+    <p id="gpsStatus" class="gps-status"></p>
     <div class="quick-links" id="directBar"></div>
-    <p class="note">저장된 6개 지역 외의 동네도 위에 적고 누르면 지도·최근 3개월 후기가 바로 열려요.</p>
+    <p class="note">저장된 6개 지역 외의 동네도 위에 적거나 '현재 위치'를 누르면 지도·최근 3개월 후기가 바로 열려요.</p>
   </section>
 
   <nav class="region-bar" id="regionBar"></nav>
@@ -350,8 +372,83 @@ function renderAll() {
   updateDirectBar();
 }
 
+function normalizeDong(s) {
+  return (s || "").replace(/\s+/g, "").replace(/[0-9]+동$/, "동");
+}
+
+function findMatchingRegion(dong, rawSuburb) {
+  const targets = [dong, normalizeDong(dong), rawSuburb, normalizeDong(rawSuburb)].filter(Boolean);
+  for (const r of REGIONS) {
+    const rn = r.replace(/\s+/g, "");
+    const rnNoNum = normalizeDong(r);
+    for (const t of targets) {
+      if (rn.includes(t) || t.includes(rnNoNum)) return r;
+    }
+  }
+  return "";
+}
+
+function runGpsSearch() {
+  const btn = document.getElementById("gpsBtn");
+  const status = document.getElementById("gpsStatus");
+  status.style.display = "block";
+  if (!navigator.geolocation) {
+    status.textContent = "이 브라우저는 위치 기능을 지원하지 않아요. 지역명을 직접 입력해 주세요.";
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "찾는 중...";
+  status.textContent = "현재 위치(동 단위) 확인 중이에요...";
+  navigator.geolocation.getCurrentPosition(async pos => {
+    const lat = pos.coords.latitude;
+    const lng = pos.coords.longitude;
+    try {
+      const resp = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=16&accept-language=ko`);
+      const data = await resp.json();
+      const addr = data.address || {};
+      const isKr = (addr.country_code || "").toLowerCase() === "kr";
+      let dong = "";
+      if (isKr) {
+        dong = addr.quarter || addr.neighbourhood || addr.suburb || addr.village || addr.town || addr.borough || addr.city || "";
+      } else {
+        dong = addr.suburb || addr.neighbourhood || addr.city_district || addr.city || addr.town || "";
+      }
+      const cleanDong = dong || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      document.getElementById("qRegion").value = cleanDong;
+      const matched = findMatchingRegion(cleanDong, addr.suburb || "");
+      if (matched) {
+        currentRegion = matched;
+        currentCat = "all";
+        renderAll();
+        status.textContent = `📍 현재 위치: ${cleanDong} — '${matched}' 추천 장소로 바로 맞췄어요!`;
+      } else {
+        updateDirectBar();
+        status.textContent = `📍 현재 위치: ${cleanDong} — 아래 ${isKr ? "'네이버지도 열기'" : "'구글지도 열기'"} 버튼을 누르시면 바로 열려요!`;
+      }
+    } catch (e) {
+      document.getElementById("qRegion").value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      updateDirectBar();
+      status.textContent = "동 이름을 불러오지 못해 좌표로 채웠어요. 아래 지도 버튼을 눌러 주세요.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📍 현재 위치";
+    }
+  }, err => {
+    btn.disabled = false;
+    btn.textContent = "📍 현재 위치";
+    if (err && err.code === 1) {
+      status.textContent = "위치 권한이 꺼져 있어요. 아이폰 설정 → Safari → 위치에서 허용해 주세요.";
+    } else if (err && err.code === 3) {
+      status.textContent = "위치 확인 시간이 초과됐어요. 다시 한 번 눌러 주세요.";
+    } else {
+      status.textContent = "현재 위치를 가져오지 못했어요. 잠시 후 다시 시도하거나 동네를 직접 입력해 주세요.";
+    }
+  }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 180000 });
+}
+
 document.getElementById("qRegion").addEventListener("input", updateDirectBar);
 document.getElementById("qFood").addEventListener("input", updateDirectBar);
+document.getElementById("gpsBtn").addEventListener("click", runGpsSearch);
 renderAll();
 </script>
 </body>
